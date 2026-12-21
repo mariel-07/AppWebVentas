@@ -1,15 +1,32 @@
+import { CalendarDays, LogOut } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
-import { Bell, Search } from 'lucide-react'
+import { useAuth, userInitials, userRoleLabel } from "../auth";
 
 interface HeaderProps {
-  title: string
-  subtitle: string
+  title: string;
+  subtitle: string;
 }
 
 export default function Header({ title, subtitle }: HeaderProps) {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const formattedDate = new Date().toLocaleDateString("es-PE", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+
+  async function handleLogout() {
+    await logout();
+    navigate("/login", { replace: true });
+  }
+
   return (
     <header className="topbar">
-      <div>
+      <div className="topbar-left">
         <div className="breadcrumbs">
           Internet Hegoras <span>/</span> <b>{title}</b>
         </div>
@@ -18,26 +35,31 @@ export default function Header({ title, subtitle }: HeaderProps) {
       </div>
 
       <div className="top-actions">
-        <button className="icon-button" aria-label="Buscar">
-          <Search size={19} />
-        </button>
+        <div className="top-date-pill" title="Fecha actual">
+          <CalendarDays size={14} />
+          <span>{formattedDate}</span>
+        </div>
 
-        <button
-          className="icon-button notification"
-          aria-label="Notificaciones"
-        >
-          <Bell size={19} />
-          <i />
-        </button>
+        <div className="top-divider" aria-hidden="true" />
 
         <div className="top-user">
-          <div className="avatar">DR</div>
+          <div className="avatar">{userInitials(user?.full_name)}</div>
           <div>
-            <b>Dulce Ramos</b>
-            <small>Administradora</small>
+            <b>{user?.full_name || "Usuario"}</b>
+            <small>{userRoleLabel(user?.role)}</small>
           </div>
         </div>
+
+        <button
+          type="button"
+          className="icon-button top-logout"
+          onClick={() => void handleLogout()}
+          title="Cerrar sesión"
+          aria-label="Cerrar sesión"
+        >
+          <LogOut size={16} />
+        </button>
       </div>
     </header>
-  )
+  );
 }

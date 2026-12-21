@@ -1,0 +1,14 @@
+# Dependencias frontend
+frontend/node_modules/
+frontend/dist/
+
+# Entorno Python
+backend/.venv/
+backend/__pycache__/
+backend/.env
+__pycache__/
+*.pyc
+
+# Variables locales
+.env
+.env.*

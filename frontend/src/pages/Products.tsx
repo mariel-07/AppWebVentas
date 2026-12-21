@@ -59,6 +59,7 @@ export default function Products() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [search, setSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('')
   const [form, setForm] = useState({ ...blankForm })
   const [loading, setLoading] = useState(false)
 
@@ -92,15 +93,25 @@ export default function Products() {
     const term = search.trim().toLowerCase()
 
     return items.filter((product) => {
-      const categoryName =
+      const catName =
+        product.category_name ??
         categories.find((category) => category.id === product.category_id)
-          ?.name ?? ''
+          ?.name ??
+        ''
 
-      return `${product.name} ${product.sku} ${categoryName}`
+      const matchesCategory =
+        !categoryFilter ||
+        (categoryFilter === 'none'
+          ? product.category_id == null
+          : String(product.category_id) === categoryFilter)
+
+      const matchesTerm = `${product.name} ${product.sku} ${catName}`
         .toLowerCase()
         .includes(term)
+
+      return matchesCategory && matchesTerm
     })
-  }, [items, categories, search])
+  }, [items, categories, search, categoryFilter])
 
   const suggestions = useMemo(() => {
     const term = productSearch.trim().toLowerCase()
@@ -298,6 +309,11 @@ export default function Products() {
       return
     }
 
+    if (!form.category_id) {
+      setError('Selecciona una categoría para el producto (Impresiones, Golosinas, Útiles o Chupetes).')
+      return
+    }
+
     if (!Number.isFinite(salePrice) || salePrice < 0) {
       setError('El precio de venta debe ser un número válido y no negativo.')
       return
@@ -368,13 +384,23 @@ export default function Products() {
     }
   }
 
-  function categoryName(categoryId: number | null | undefined) {
-    if (categoryId == null) return 'Sin categoría'
+  function categoryName(product: Product) {
+    if (product.category_name) return product.category_name
+    if (product.category_id == null) return 'Sin categoría'
 
     return (
-      categories.find((category) => category.id === categoryId)?.name ??
-      `Categoría #${categoryId}`
+      categories.find((category) => category.id === product.category_id)?.name ??
+      `Categoría #${product.category_id}`
     )
+  }
+
+  function categoryBadgeClass(name: string) {
+    const n = name.toLowerCase()
+    if (n.includes('impresion')) return 'cat-badge cat-impresiones'
+    if (n.includes('golosina')) return 'cat-badge cat-golosinas'
+    if (n.includes('util') || n.includes('útil')) return 'cat-badge cat-utiles'
+    if (n.includes('chupete')) return 'cat-badge cat-chupetes'
+    return 'cat-badge'
   }
 
   return (
@@ -538,7 +564,12 @@ export default function Products() {
 
                             <span className="suggestion-info">
                               <strong>{product.name}</strong>
-                              <small>SKU: {product.sku}</small>
+                              <small>
+                                SKU: {product.sku} ·{' '}
+                                <span className={categoryBadgeClass(categoryName(product))}>
+                                  {categoryName(product)}
+                                </span>
+                              </small>
                             </span>
 
                             <span className="suggestion-price">
@@ -607,7 +638,12 @@ export default function Products() {
                             <td>
                               <div className="sale-cart-product">
                                 <strong>{product.name}</strong>
-                                <small>SKU: {product.sku}</small>
+                                <small>
+                                  SKU: {product.sku} ·{' '}
+                                  <span className={categoryBadgeClass(categoryName(product))}>
+                                    {categoryName(product)}
+                                  </span>
+                                </small>
                               </div>
                             </td>
 
@@ -711,11 +747,10 @@ export default function Products() {
                         }
                       >
                         <option value="Efectivo">Efectivo</option>
+                        <option value="Yape">Yape</option>
+                        <option value="Plin">Plin</option>
                         <option value="Tarjeta">Tarjeta</option>
                         <option value="Transferencia">Transferencia</option>
-                        <option value="Billetera digital">
-                          Billetera digital
-                        </option>
                         <option value="Crédito">Crédito / Fiado</option>
                       </select>
                     </label>
@@ -873,14 +908,15 @@ export default function Products() {
                   </label>
 
                   <label>
-                    Categoría
+                    Categoría *
                     <select
                       value={form.category_id}
                       onChange={(e) =>
                         setForm({ ...form, category_id: e.target.value })
                       }
+                      required
                     >
-                      <option value="">Sin categoría</option>
+                      <option value="">Selecciona una categoría</option>
 
                       {categories
                         .filter((category) => category.active)
@@ -981,6 +1017,23 @@ export default function Products() {
                 />
               </div>
 
+              <select
+                className="category-filter-select"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filtrar por categoría"
+              >
+                <option value="">Todas las categorías</option>
+                {categories
+                  .filter((category) => category.active)
+                  .map((category) => (
+                    <option key={category.id} value={String(category.id)}>
+                      {category.name}
+                    </option>
+                  ))}
+                <option value="none">Sin categoría</option>
+              </select>
+
               <span>{filtered.length} productos</span>
 
               <button
@@ -1031,7 +1084,11 @@ export default function Products() {
                         </div>
                       </td>
 
-                      <td>{categoryName(product.category_id)}</td>
+                      <td>
+                        <span className={categoryBadgeClass(categoryName(product))}>
+                          {categoryName(product)}
+                        </span>
+                      </td>
 
                       <td>
                         <b>{money(product.sale_price)}</b>

@@ -1,45 +1,75 @@
-
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from .auth import (
+    bearer_scheme,
+    create_session,
+    get_current_user,
+    hash_password,
+    require_admin,
+    revoke_session,
+    serialize_user,
+    verify_password,
+)
+from .config import settings
 from .db import get_db
+from .init_db import init_database
 from .models import (
+    CashClosing,
+    CashMovement,
     Category,
-    Product,
     Customer,
-    Sale,
-    SaleItem,
+    Product,
     Receivable,
     ReceivablePayment,
-    CashMovement,
+    Sale,
+    SaleItem,
+    User,
 )
 from .schemas import (
+    CashClosingIn,
+    CashClosingOut,
+    ChangePasswordIn,
+    LoginIn,
     ProductIn,
     ProductOut,
     ReceivableIn,
     ReceivableOut,
     SaleIn,
     SaleOut,
+    UserCreateIn,
+    UserOut,
 )
-from .config import settings
+
+# Zona horaria de negocio (Perú, UTC-5)
+LIMA_TZ = timezone(timedelta(hours=-5))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_database()
+    yield
 
 
 app = FastAPI(
     title="Ventas, Caja e Inventario API",
-    version="1.2.2",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
 
 # =====================================================
-# ESQUEMAS
+# ESQUEMAS LOCALES
 # =====================================================
 
 class CustomerCreate(BaseModel):
@@ -94,6 +124,21 @@ def money(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.01"))
 
 
+def local_today() -> date:
+    return datetime.now(LIMA_TZ).date()
+
+
+def day_bounds_utc(target_date: date) -> tuple[datetime, datetime]:
+    start_local = datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        tzinfo=LIMA_TZ,
+    )
+    end_local = start_local + timedelta(days=1)
+    return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
+
+
 def normalize_payment_method(value: str) -> str:
     method = (value or "efectivo").strip().lower()
 
@@ -103,6 +148,8 @@ def normalize_payment_method(value: str) -> str:
         "por cobrar": "credito",
         "cash": "efectivo",
         "yape/plin": "yape",
+        "billetera digital": "yape",
+        "pago digital": "yape",
     }
 
     method = aliases.get(method, method)
@@ -139,7 +186,7 @@ def normalize_cash_payment_method(value: str) -> str:
 
 
 def normalize_sale_status(value: str) -> str:
-    status = (value or "completada").strip().lower()
+    status_val = (value or "completada").strip().lower()
 
     aliases = {
         "completada": "completada",
@@ -149,15 +196,15 @@ def normalize_sale_status(value: str) -> str:
         "anulado": "anulada",
     }
 
-    status = aliases.get(status, status)
+    status_val = aliases.get(status_val, status_val)
 
-    if status not in {"pendiente", "completada", "anulada"}:
+    if status_val not in {"pendiente", "completada", "anulada"}:
         raise HTTPException(
             status_code=400,
             detail="Estado no válido. Usa pendiente, completada o anulada.",
         )
 
-    return status
+    return status_val
 
 
 def update_receivable_status(item: Receivable) -> None:
@@ -179,9 +226,6 @@ def update_receivable_status(item: Receivable) -> None:
     item.original_amount = original
     item.paid_amount = paid
 
-    # No asignar item.balance.
-    # PostgreSQL calcula automáticamente la columna balance.
-
     if paid == original:
         item.status = "pagada"
     elif paid > 0:
@@ -190,8 +234,275 @@ def update_receivable_status(item: Receivable) -> None:
         item.status = "pendiente"
 
 
+def serialize_product(product: Product) -> dict:
+    return {
+        "id": product.id,
+        "sku": product.sku,
+        "name": product.name,
+        "description": product.description,
+        "category_id": product.category_id,
+        "category_name": product.category.name if product.category else None,
+        "purchase_price": float(money(product.purchase_price)),
+        "sale_price": float(money(product.sale_price)),
+        "stock": product.stock,
+        "min_stock": product.min_stock,
+        "active": product.active,
+        "created_at": product.created_at,
+        "updated_at": product.updated_at,
+    }
+
+
+def serialize_sale(sale: Sale) -> dict:
+    return {
+        "id": sale.id,
+        "sale_number": sale.sale_number,
+        "customer_id": sale.customer_id,
+        "sale_date": sale.sale_date,
+        "subtotal": float(money(sale.subtotal)),
+        "discount": float(money(sale.discount)),
+        "tax": float(money(sale.tax)),
+        "total": float(money(sale.total)),
+        "payment_method": sale.payment_method,
+        "status": sale.status,
+        "notes": sale.notes,
+        "items": [
+            {
+                "id": item.id,
+                "sale_id": item.sale_id,
+                "product_id": item.product_id,
+                "product_name": item.product.name if item.product else None,
+                "category_id": item.product.category_id if item.product else None,
+                "category_name": (
+                    item.product.category.name
+                    if item.product and item.product.category
+                    else "Sin categoría"
+                ),
+                "quantity": item.quantity,
+                "unit_price": float(money(item.unit_price)),
+                "discount": float(money(item.discount)),
+                "line_total": float(money(item.line_total)),
+            }
+            for item in sale.items
+        ],
+    }
+
+
+def serialize_cash_closing(closing: CashClosing, users_map: dict[int, str] | None = None) -> dict:
+    created_by_name = None
+    if closing.created_by is not None and users_map:
+        created_by_name = users_map.get(closing.created_by)
+
+    return {
+        "id": closing.id,
+        "business_date": closing.business_date,
+        "closing_date": closing.closing_date,
+        "opening_amount": float(money(closing.opening_amount)),
+        "cash_sales": float(money(closing.cash_sales)),
+        "card_sales": float(money(closing.card_sales)),
+        "transfer_sales": float(money(closing.transfer_sales)),
+        "digital_wallet_sales": float(money(closing.digital_wallet_sales)),
+        "other_income": float(money(closing.other_income)),
+        "expenses": float(money(closing.expenses)),
+        "bills_amount": float(money(closing.bills_amount)),
+        "coins_amount": float(money(closing.coins_amount)),
+        "digital_amount": float(money(closing.digital_amount)),
+        "other_counted_amount": float(money(closing.other_counted_amount)),
+        "expected_amount": float(money(closing.expected_amount)),
+        "counted_amount": float(money(closing.counted_amount)),
+        "difference": float(money(closing.difference)) if closing.difference is not None else 0.0,
+        "notes": closing.notes,
+        "status": closing.status,
+        "created_by": closing.created_by,
+        "created_by_name": created_by_name,
+        "created_at": closing.created_at,
+    }
+
+
+def compute_cash_summary_for_date(db: Session, target_date: date) -> dict:
+    start_dt, end_dt = day_bounds_utc(target_date)
+
+    # Categorías activas en orden consistente
+    categories = db.scalars(
+        select(Category).where(Category.active.is_(True)).order_by(Category.id.asc())
+    ).all()
+
+    # Ventas del día (no anuladas)
+    sales = db.scalars(
+        select(Sale)
+        .options(
+            selectinload(Sale.items)
+            .selectinload(SaleItem.product)
+            .selectinload(Product.category)
+        )
+        .where(
+            Sale.sale_date >= start_dt,
+            Sale.sale_date < end_dt,
+            Sale.status != "anulada",
+        )
+        .order_by(Sale.sale_date.desc())
+    ).all()
+
+    # Abonos recibidos hoy
+    paid_today = money(
+        db.scalar(
+            select(func.coalesce(func.sum(ReceivablePayment.amount), 0)).where(
+                ReceivablePayment.payment_date >= start_dt,
+                ReceivablePayment.payment_date < end_dt,
+            )
+        )
+    )
+
+    # Desglose por método de pago
+    cash_sales = Decimal("0.00")
+    yape_sales = Decimal("0.00")
+    plin_sales = Decimal("0.00")
+    card_sales = Decimal("0.00")
+    transfer_sales = Decimal("0.00")
+    credit_sales = Decimal("0.00")
+    other_sales = Decimal("0.00")
+    sales_total = Decimal("0.00")
+
+    # Desglose por categoría
+    cat_buckets: dict[str, dict] = {}
+    for cat in categories:
+        cat_buckets[cat.name] = {
+            "category_id": cat.id,
+            "name": cat.name,
+            "total": Decimal("0.00"),
+            "cash_total": Decimal("0.00"),
+            "digital_total": Decimal("0.00"),
+            "card_total": Decimal("0.00"),
+            "transfer_total": Decimal("0.00"),
+            "credit_total": Decimal("0.00"),
+            "other_total": Decimal("0.00"),
+            "quantity": 0,
+        }
+
+    for sale in sales:
+        method = (sale.payment_method or "efectivo").strip().lower()
+        total = money(sale.total)
+        sales_total += total
+
+        if method == "efectivo":
+            cash_sales += total
+        elif method == "yape":
+            yape_sales += total
+        elif method == "plin":
+            plin_sales += total
+        elif method == "tarjeta":
+            card_sales += total
+        elif method == "transferencia":
+            transfer_sales += total
+        elif method == "credito":
+            credit_sales += total
+        else:
+            other_sales += total
+
+        # Acumular cada línea vendida en la categoría de su producto
+        for item in sale.items:
+            cat_obj = item.product.category if item.product else None
+            cat_name = cat_obj.name if cat_obj else "Sin categoría"
+            cat_id = cat_obj.id if cat_obj else None
+
+            if cat_name not in cat_buckets:
+                cat_buckets[cat_name] = {
+                    "category_id": cat_id,
+                    "name": cat_name,
+                    "total": Decimal("0.00"),
+                    "cash_total": Decimal("0.00"),
+                    "digital_total": Decimal("0.00"),
+                    "card_total": Decimal("0.00"),
+                    "transfer_total": Decimal("0.00"),
+                    "credit_total": Decimal("0.00"),
+                    "other_total": Decimal("0.00"),
+                    "quantity": 0,
+                }
+
+            bucket = cat_buckets[cat_name]
+            line_total = money(item.line_total)
+            bucket["quantity"] += int(item.quantity or 0)
+
+            if method == "credito":
+                bucket["credit_total"] += line_total
+            else:
+                bucket["total"] += line_total
+                if method == "efectivo":
+                    bucket["cash_total"] += line_total
+                elif method in {"yape", "plin"}:
+                    bucket["digital_total"] += line_total
+                elif method == "tarjeta":
+                    bucket["card_total"] += line_total
+                elif method == "transferencia":
+                    bucket["transfer_total"] += line_total
+                else:
+                    bucket["other_total"] += line_total
+
+    digital_sales = yape_sales + plin_sales
+    collected_total = money(
+        cash_sales
+        + digital_sales
+        + card_sales
+        + transfer_sales
+        + other_sales
+        + paid_today
+    )
+
+    latest_closing = db.scalar(
+        select(CashClosing)
+        .where(CashClosing.business_date == target_date)
+        .order_by(CashClosing.created_at.desc(), CashClosing.id.desc())
+        .limit(1)
+    )
+
+    users_map: dict[int, str] = {}
+    if latest_closing and latest_closing.created_by is not None:
+        owner = db.get(User, latest_closing.created_by)
+        if owner:
+            users_map[owner.id] = owner.full_name
+
+    formatted_categories = [
+        {
+            "category_id": b["category_id"],
+            "name": b["name"],
+            "total": float(money(b["total"])),
+            "cash_total": float(money(b["cash_total"])),
+            "digital_total": float(money(b["digital_total"])),
+            "card_total": float(money(b["card_total"])),
+            "transfer_total": float(money(b["transfer_total"])),
+            "credit_total": float(money(b["credit_total"])),
+            "other_total": float(money(b["other_total"])),
+            "quantity": b["quantity"],
+        }
+        for b in cat_buckets.values()
+    ]
+
+    return {
+        "date": target_date.isoformat(),
+        "sales_count": len(sales),
+        "sales_total": float(money(sales_total)),
+        "collected_total": float(collected_total),
+        "payment_methods": {
+            "cash": float(money(cash_sales)),
+            "yape": float(money(yape_sales)),
+            "plin": float(money(plin_sales)),
+            "digital": float(money(digital_sales)),
+            "card": float(money(card_sales)),
+            "transfer": float(money(transfer_sales)),
+            "credit": float(money(credit_sales)),
+            "other": float(money(other_sales)),
+            "paid_today": float(paid_today),
+        },
+        "categories": formatted_categories,
+        "latest_closing": (
+            serialize_cash_closing(latest_closing, users_map)
+            if latest_closing
+            else None
+        ),
+    }
+
+
 # =====================================================
-# SALUD
+# SALUD (PÚBLICO)
 # =====================================================
 
 @app.get("/api/health")
@@ -203,11 +514,133 @@ def health():
 
 
 # =====================================================
+# AUTENTICACIÓN Y USUARIOS
+# =====================================================
+
+@app.post("/api/auth/login")
+def login(payload: LoginIn, db: Session = Depends(get_db)):
+    username = payload.username.strip()
+    user = db.scalar(
+        select(User).where(func.lower(User.username) == username.lower())
+    )
+
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuario o contraseña incorrectos.",
+        )
+
+    if not user.active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tu usuario está desactivado. Contacta al administrador.",
+        )
+
+    token, expires_at = create_session(db, user)
+
+    return {
+        "token": token,
+        "expires_at": expires_at,
+        "user": serialize_user(user),
+    }
+
+
+@app.post("/api/auth/logout")
+def logout(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if credentials and credentials.credentials:
+        revoke_session(db, credentials.credentials)
+    return {"message": "Sesión cerrada correctamente."}
+
+
+@app.get("/api/auth/me", response_model=UserOut)
+def me(current_user: User = Depends(get_current_user)):
+    return serialize_user(current_user)
+
+
+@app.post("/api/auth/change-password")
+def change_password(
+    payload: ChangePasswordIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=400,
+            detail="La contraseña actual no es correcta.",
+        )
+
+    current_user.password_hash = hash_password(payload.new_password)
+    db.commit()
+    return {"message": "Contraseña actualizada correctamente."}
+
+
+@app.get("/api/users", response_model=list[UserOut])
+def list_users(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    users = db.scalars(select(User).order_by(User.created_at.asc())).all()
+    return [serialize_user(u) for u in users]
+
+
+@app.post("/api/users", response_model=UserOut, status_code=201)
+def create_user(
+    payload: UserCreateIn,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    username = payload.username.strip()
+    existing = db.scalar(
+        select(User).where(func.lower(User.username) == username.lower())
+    )
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="Ya existe un usuario con ese nombre de usuario.",
+        )
+
+    role = payload.role.strip().lower()
+    if role not in {"admin", "cajero"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Rol no válido. Usa 'admin' o 'cajero'.",
+        )
+
+    user = User(
+        username=username,
+        full_name=payload.full_name.strip(),
+        email=payload.email.strip() if payload.email else None,
+        role=role,
+        password_hash=hash_password(payload.password),
+        active=True,
+    )
+    db.add(user)
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="No se pudo crear el usuario. Verifica usuario o correo duplicado.",
+        )
+
+    return serialize_user(user)
+
+
+# =====================================================
 # CLIENTES
 # =====================================================
 
 @app.get("/api/customers")
-def list_customers(db: Session = Depends(get_db)):
+def list_customers(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     customers = db.scalars(
         select(Customer).order_by(Customer.name.asc())
     ).all()
@@ -231,6 +664,7 @@ def list_customers(db: Session = Depends(get_db)):
 @app.post("/api/customers", status_code=201)
 def create_customer(
     payload: CustomerCreate,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     name = payload.name.strip()
@@ -285,9 +719,12 @@ def create_customer(
 # =====================================================
 
 @app.get("/api/categories")
-def list_categories(db: Session = Depends(get_db)):
+def list_categories(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     categories = db.scalars(
-        select(Category).order_by(Category.name.asc())
+        select(Category).order_by(Category.id.asc())
     ).all()
 
     return [
@@ -307,12 +744,16 @@ def list_categories(db: Session = Depends(get_db)):
 # =====================================================
 
 @app.get("/api/products", response_model=list[ProductOut])
-def list_products(db: Session = Depends(get_db)):
-    return list(
-        db.scalars(
-            select(Product).order_by(Product.created_at.desc())
-        ).all()
-    )
+def list_products(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    products = db.scalars(
+        select(Product)
+        .options(selectinload(Product.category))
+        .order_by(Product.created_at.desc())
+    ).all()
+    return [serialize_product(p) for p in products]
 
 
 @app.post(
@@ -322,6 +763,7 @@ def list_products(db: Session = Depends(get_db)):
 )
 def create_product(
     payload: ProductIn,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     existing = db.scalar(
@@ -343,7 +785,6 @@ def create_product(
 
     try:
         db.commit()
-        db.refresh(item)
     except IntegrityError as e:
         db.rollback()
         print("ERROR AL CREAR PRODUCTO:", repr(e.orig))
@@ -352,7 +793,12 @@ def create_product(
             detail=f"No se pudo crear el producto: {str(e.orig)}",
         )
 
-    return item
+    saved = db.scalar(
+        select(Product)
+        .options(selectinload(Product.category))
+        .where(Product.id == item.id)
+    )
+    return serialize_product(saved)
 
 
 @app.put(
@@ -362,6 +808,7 @@ def create_product(
 def update_product(
     product_id: int,
     payload: ProductIn,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     item = db.get(Product, product_id)
@@ -391,7 +838,6 @@ def update_product(
 
     try:
         db.commit()
-        db.refresh(item)
     except IntegrityError as e:
         db.rollback()
         print("ERROR AL ACTUALIZAR PRODUCTO:", repr(e.orig))
@@ -400,12 +846,18 @@ def update_product(
             detail=f"No se pudo actualizar el producto: {str(e.orig)}",
         )
 
-    return item
+    saved = db.scalar(
+        select(Product)
+        .options(selectinload(Product.category))
+        .where(Product.id == item.id)
+    )
+    return serialize_product(saved)
 
 
 @app.delete("/api/products/{product_id}", status_code=204)
 def delete_product(
     product_id: int,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     item = db.get(Product, product_id)
@@ -447,7 +899,10 @@ def delete_product(
     "/api/receivables",
     response_model=list[ReceivableOut],
 )
-def list_receivables(db: Session = Depends(get_db)):
+def list_receivables(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     return list(
         db.scalars(
             select(Receivable).order_by(Receivable.created_at.desc())
@@ -462,6 +917,7 @@ def list_receivables(db: Session = Depends(get_db)):
 )
 def create_receivable(
     payload: ReceivableIn,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     customer = db.get(Customer, payload.customer_id)
@@ -517,7 +973,6 @@ def create_receivable(
     return item
 
 
-# EDITAR UNA DEUDA EXISTENTE
 @app.put(
     "/api/receivables/{item_id}",
     response_model=ReceivableOut,
@@ -525,6 +980,7 @@ def create_receivable(
 def update_receivable(
     item_id: int,
     payload: ReceivableUpdate,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     item = db.scalar(
@@ -567,9 +1023,6 @@ def update_receivable(
     try:
         item.description = description
         item.original_amount = new_amount
-
-        # Mantiene el importe abonado existente.
-        # No asigna balance porque es una columna generada.
         update_receivable_status(item)
 
         db.commit()
@@ -586,7 +1039,6 @@ def update_receivable(
     return item
 
 
-# REGISTRAR UN ABONO
 @app.post(
     "/api/receivables/{item_id}/pay",
     response_model=ReceivableOut,
@@ -594,6 +1046,7 @@ def update_receivable(
 def pay_receivable(
     item_id: int,
     payload: ReceivablePaymentIn,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     item = db.scalar(
@@ -683,15 +1136,22 @@ def pay_receivable(
 # =====================================================
 
 @app.get("/api/sales", response_model=list[SaleOut])
-def list_sales(db: Session = Depends(get_db)):
+def list_sales(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     statement = (
         select(Sale)
-        .options(selectinload(Sale.items))
+        .options(
+            selectinload(Sale.items)
+            .selectinload(SaleItem.product)
+            .selectinload(Product.category)
+        )
         .order_by(Sale.created_at.desc())
         .limit(100)
     )
 
-    return list(db.scalars(statement).all())
+    return [serialize_sale(s) for s in db.scalars(statement).all()]
 
 
 @app.post(
@@ -701,6 +1161,7 @@ def list_sales(db: Session = Depends(get_db)):
 )
 def create_sale(
     payload: SaleIn,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     if payload.customer_id is not None:
@@ -719,14 +1180,16 @@ def create_sale(
     sale_status = normalize_sale_status(payload.status)
 
     sale_items = []
+    category_names: list[str] = []
     subtotal = Decimal("0.00")
 
     try:
         for requested in payload.items:
             product = db.scalar(
                 select(Product)
+                .options(selectinload(Product.category))
                 .where(Product.id == requested.product_id)
-                .with_for_update()
+                .with_for_update(of=Product)
             )
 
             if not product or not product.active:
@@ -777,6 +1240,10 @@ def create_sale(
             line_total = money(line_gross - line_discount)
             subtotal += line_total
 
+            cat_label = product.category.name if product.category else "Sin categoría"
+            if cat_label not in category_names:
+                category_names.append(cat_label)
+
             sale_items.append({
                 "product": product,
                 "quantity": requested.quantity,
@@ -805,7 +1272,7 @@ def create_sale(
 
         now = datetime.now(timezone.utc)
         sale_number = (
-            f"V-{now.strftime('%Y%m%d%H%M%S')}-"
+            f"V-{now.astimezone(LIMA_TZ).strftime('%Y%m%d%H%M%S')}-"
             f"{uuid4().hex[:6].upper()}"
         )
 
@@ -843,27 +1310,33 @@ def create_sale(
         db.flush()
 
         if payment_method != "credito" and sale_status == "completada":
+            cats_text = ", ".join(category_names)
             db.add(
                 CashMovement(
                     sale_id=sale.id,
                     movement_type="ingreso",
-                    concept=f"Venta {sale.sale_number}",
+                    concept=f"Venta {sale.sale_number} ({cats_text})",
                     amount=total,
                     payment_method=normalize_cash_payment_method(
                         payment_method
                     ),
                     movement_date=now,
-                    notes="Ingreso generado por venta",
+                    notes=f"Categorías: {cats_text}",
                 )
             )
 
         db.commit()
 
-        return db.scalar(
+        saved = db.scalar(
             select(Sale)
-            .options(selectinload(Sale.items))
+            .options(
+                selectinload(Sale.items)
+                .selectinload(SaleItem.product)
+                .selectinload(Product.category)
+            )
             .where(Sale.id == sale.id)
         )
+        return serialize_sale(saved)
 
     except HTTPException:
         db.rollback()
@@ -879,12 +1352,122 @@ def create_sale(
 
 
 # =====================================================
+# CAJA Y ARQUEO POR CATEGORÍA
+# =====================================================
+
+@app.get("/api/cash/summary")
+def cash_summary(
+    target_date: date | None = Query(default=None, alias="date"),
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    effective_date = target_date or local_today()
+    return compute_cash_summary_for_date(db, effective_date)
+
+
+@app.get("/api/cash/closings", response_model=list[CashClosingOut])
+def list_cash_closings(
+    limit: int = Query(default=20, ge=1, le=100),
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    closings = db.scalars(
+        select(CashClosing)
+        .order_by(CashClosing.created_at.desc(), CashClosing.id.desc())
+        .limit(limit)
+    ).all()
+
+    user_ids = {c.created_by for c in closings if c.created_by is not None}
+    users_map: dict[int, str] = {}
+    if user_ids:
+        rows = db.scalars(select(User).where(User.id.in_(user_ids))).all()
+        users_map = {u.id: u.full_name for u in rows}
+
+    return [serialize_cash_closing(c, users_map) for c in closings]
+
+
+@app.post("/api/cash/closings", response_model=CashClosingOut, status_code=201)
+def create_cash_closing(
+    payload: CashClosingIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    effective_date = payload.business_date or local_today()
+    summary = compute_cash_summary_for_date(db, effective_date)
+    pm = summary["payment_methods"]
+
+    opening_amount = money(payload.opening_amount)
+    bills_amount = money(payload.bills_amount)
+    coins_amount = money(payload.coins_amount)
+    digital_amount = money(payload.digital_amount)
+    other_counted_amount = money(payload.other_counted_amount)
+    expenses = money(payload.expenses)
+
+    cash_sales = money(pm["cash"])
+    digital_wallet_sales = money(pm["digital"])
+    card_sales = money(pm["card"])
+    transfer_sales = money(pm["transfer"])
+    other_income = money(pm["other"] + pm["paid_today"])
+
+    collected_total = money(
+        cash_sales + digital_wallet_sales + card_sales + transfer_sales + other_income
+    )
+    # expected_amount incluye el monto que se queda en caja (opening_amount) menos egresos
+    # Por lo tanto la columna generada difference = counted_amount - expected_amount
+    # equivale exactamente a: (counted_amount - opening_amount) - (collected_total - expenses)
+    expected_amount = money(collected_total + opening_amount - expenses)
+    counted_amount = money(
+        bills_amount + coins_amount + digital_amount + other_counted_amount
+    )
+
+    closing = CashClosing(
+        business_date=effective_date,
+        closing_date=datetime.now(timezone.utc),
+        opening_amount=opening_amount,
+        cash_sales=cash_sales,
+        card_sales=card_sales,
+        transfer_sales=transfer_sales,
+        digital_wallet_sales=digital_wallet_sales,
+        other_income=other_income,
+        expenses=expenses,
+        bills_amount=bills_amount,
+        coins_amount=coins_amount,
+        digital_amount=digital_amount,
+        other_counted_amount=other_counted_amount,
+        expected_amount=expected_amount,
+        counted_amount=counted_amount,
+        notes=payload.notes.strip() if payload.notes else None,
+        status="cerrada",
+        created_by=current_user.id,
+    )
+
+    db.add(closing)
+
+    try:
+        db.commit()
+        db.refresh(closing)
+    except IntegrityError as e:
+        db.rollback()
+        print("ERROR AL GUARDAR ARQUEO:", repr(e.orig))
+        raise HTTPException(
+            status_code=400,
+            detail=f"No se pudo guardar el arqueo de caja: {str(e.orig)}",
+        )
+
+    return serialize_cash_closing(closing, {current_user.id: current_user.full_name})
+
+
+# =====================================================
 # DASHBOARD
 # =====================================================
 
 @app.get("/api/dashboard")
-def dashboard(db: Session = Depends(get_db)):
-    today = datetime.now(timezone.utc).date()
+def dashboard(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    today = local_today()
+    start_dt, end_dt = day_bounds_utc(today)
 
     products_count = (
         db.scalar(select(func.count()).select_from(Product)) or 0
@@ -912,7 +1495,8 @@ def dashboard(db: Session = Depends(get_db)):
         db.scalar(
             select(func.coalesce(func.sum(ReceivablePayment.amount), 0))
             .where(
-                func.date(ReceivablePayment.payment_date) == today
+                ReceivablePayment.payment_date >= start_dt,
+                ReceivablePayment.payment_date < end_dt,
             )
         ) or 0
     )
@@ -921,7 +1505,8 @@ def dashboard(db: Session = Depends(get_db)):
         db.scalar(
             select(func.coalesce(func.sum(Sale.total), 0))
             .where(
-                func.date(Sale.sale_date) == today,
+                Sale.sale_date >= start_dt,
+                Sale.sale_date < end_dt,
                 Sale.status != "anulada",
             )
         ) or 0
@@ -935,6 +1520,7 @@ def dashboard(db: Session = Depends(get_db)):
         "sales_today": float(sales_today),
     }
 
+
 # =====================================================
 # REPORTES
 # =====================================================
@@ -943,40 +1529,25 @@ def dashboard(db: Session = Depends(get_db)):
 def cash_report(
     start_date: date,
     end_date: date,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    
-
     if end_date < start_date:
         raise HTTPException(
             status_code=400,
             detail="La fecha final no puede ser menor que la fecha inicial.",
         )
 
-    # -------------------------------------------------
-    # Rango completo de fechas
-    # -------------------------------------------------
-
-    start_datetime = datetime(
-        start_date.year,
-        start_date.month,
-        start_date.day,
-        tzinfo=timezone.utc,
-    )
-
-    end_datetime = datetime(
-        end_date.year,
-        end_date.month,
-        end_date.day,
-        tzinfo=timezone.utc,
-    ) + timedelta(days=1)
-
-    # -------------------------------------------------
-    # VENTAS
-    # -------------------------------------------------
+    start_datetime, _ = day_bounds_utc(start_date)
+    _, end_datetime = day_bounds_utc(end_date)
 
     sales = db.scalars(
         select(Sale)
+        .options(
+            selectinload(Sale.items)
+            .selectinload(SaleItem.product)
+            .selectinload(Product.category)
+        )
         .where(
             Sale.sale_date >= start_datetime,
             Sale.sale_date < end_datetime,
@@ -984,10 +1555,6 @@ def cash_report(
         )
         .order_by(Sale.sale_date.desc())
     ).all()
-
-    # -------------------------------------------------
-    # MOVIMIENTOS DE CAJA
-    # -------------------------------------------------
 
     movements = db.scalars(
         select(CashMovement)
@@ -997,10 +1564,6 @@ def cash_report(
         )
         .order_by(CashMovement.movement_date.desc())
     ).all()
-
-    # -------------------------------------------------
-    # TOTALES
-    # -------------------------------------------------
 
     total_sales = Decimal("0.00")
     total_income = Decimal("0.00")
@@ -1016,8 +1579,17 @@ def cash_report(
     income_movements = 0
     expense_movements = 0
 
+    by_category: dict[str, Decimal] = {}
+
     for sale in sales:
         total_sales += money(sale.total)
+        for item in sale.items:
+            cat_name = (
+                item.product.category.name
+                if item.product and item.product.category
+                else "Sin categoría"
+            )
+            by_category[cat_name] = by_category.get(cat_name, Decimal("0.00")) + money(item.line_total)
 
     for movement in movements:
         amount = money(movement.amount)
@@ -1026,9 +1598,7 @@ def cash_report(
             total_income += amount
             income_movements += 1
 
-            method = normalize_cash_payment_method(
-                movement.payment_method
-            )
+            method = normalize_cash_payment_method(movement.payment_method)
 
             if method == "efectivo":
                 cash += amount
@@ -1049,17 +1619,11 @@ def cash_report(
 
     net = money(total_income - total_expenses)
 
-    # -------------------------------------------------
-    # RESUMEN POR DÍA
-    # -------------------------------------------------
-
     daily = {}
-
     current_date = start_date
 
     while current_date <= end_date:
         key = current_date.isoformat()
-
         daily[key] = {
             "date": key,
             "sales": Decimal("0.00"),
@@ -1067,62 +1631,54 @@ def cash_report(
             "expenses": Decimal("0.00"),
             "net": Decimal("0.00"),
         }
-
         current_date += timedelta(days=1)
 
     for sale in sales:
-        sale_date = sale.sale_date.date().isoformat()
-
-        if sale_date in daily:
-            daily[sale_date]["sales"] += money(sale.total)
+        sd = sale.sale_date
+        if sd.tzinfo is None:
+            sd = sd.replace(tzinfo=timezone.utc)
+        key = sd.astimezone(LIMA_TZ).date().isoformat()
+        if key in daily:
+            daily[key]["sales"] += money(sale.total)
 
     for movement in movements:
-        movement_date = movement.movement_date.date().isoformat()
-
-        if movement_date not in daily:
+        md = movement.movement_date
+        if md.tzinfo is None:
+            md = md.replace(tzinfo=timezone.utc)
+        key = md.astimezone(LIMA_TZ).date().isoformat()
+        if key not in daily:
             continue
 
         amount = money(movement.amount)
-
         if movement.movement_type.lower() == "ingreso":
-            daily[movement_date]["income"] += amount
-
+            daily[key]["income"] += amount
         elif movement.movement_type.lower() == "egreso":
-            daily[movement_date]["expenses"] += amount
+            daily[key]["expenses"] += amount
 
     for item in daily.values():
         item["sales"] = float(money(item["sales"]))
         item["income"] = float(money(item["income"]))
         item["expenses"] = float(money(item["expenses"]))
-        item["net"] = float(
-            money(item["income"] - item["expenses"])
-        )
+        item["net"] = float(money(item["income"] - item["expenses"]))
 
-    # -------------------------------------------------
-    # MOVIMIENTOS DETALLADOS
-    # -------------------------------------------------
-
-    movement_rows = []
-
-    for movement in movements:
-        movement_rows.append(
-            {
-                "id": movement.id,
-                "date": movement.movement_date,
-                "type": movement.movement_type,
-                "concept": movement.concept,
-                "amount": float(money(movement.amount)),
-                "payment_method": movement.payment_method,
-                "sale_id": movement.sale_id,
-                "receivable_payment_id": movement.receivable_payment_id,
-                "notes": movement.notes,
-            }
-        )
+    movement_rows = [
+        {
+            "id": movement.id,
+            "date": movement.movement_date,
+            "type": movement.movement_type,
+            "concept": movement.concept,
+            "amount": float(money(movement.amount)),
+            "payment_method": movement.payment_method,
+            "sale_id": movement.sale_id,
+            "receivable_payment_id": movement.receivable_payment_id,
+            "notes": movement.notes,
+        }
+        for movement in movements
+    ]
 
     return {
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
-
         "summary": {
             "sales": float(money(total_sales)),
             "income": float(money(total_income)),
@@ -1132,7 +1688,6 @@ def cash_report(
             "income_movements": income_movements,
             "expense_movements": expense_movements,
         },
-
         "payment_methods": {
             "cash": float(money(cash)),
             "yape": float(money(yape)),
@@ -1141,8 +1696,10 @@ def cash_report(
             "transfer": float(money(transfer)),
             "other": float(money(other)),
         },
-
+        "categories": [
+            {"name": name, "total": float(money(total))}
+            for name, total in sorted(by_category.items(), key=lambda kv: kv[0])
+        ],
         "daily": list(daily.values()),
-
         "movements": movement_rows,
     }

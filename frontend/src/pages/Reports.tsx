@@ -493,16 +493,18 @@ export default function Reports() {
                         <div
                           style={{
                             width: `${
-                              Math.max(
-                                4,
-                                (item.income /
-                                  maxDaily) *
-                                  100,
-                              )
+                              item.income > 0
+                                ? Math.max(
+                                    4,
+                                    (item.income /
+                                      maxDaily) *
+                                      100,
+                                  )
+                                : 0
                             }%`,
                             height: '100%',
                             background:
-                              'currentColor',
+                              '#1d4ed8',
                             borderRadius: 999,
                           }}
                         />
@@ -538,6 +540,34 @@ export default function Reports() {
               </div>
             </Panel>
           </div>
+
+          {report.categories && report.categories.length > 0 && (
+            <Panel
+              title="Ventas por categoría"
+              subtitle="Totales vendidos agrupados por categoría de producto"
+            >
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Categoría</th>
+                      <th>Importe</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.categories.map((cat) => (
+                      <tr key={cat.name}>
+                        <td>{cat.name}</td>
+                        <td>
+                          <strong>{money(cat.total)}</strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Panel>
+          )}
 
           <Panel
             title="Movimientos del período"

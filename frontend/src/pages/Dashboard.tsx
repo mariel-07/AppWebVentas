@@ -10,11 +10,26 @@ import {
   CreditCard,
   CircleDollarSign,
   ArrowUpRight,
-  TrendingUp,
   Plus,
+  Banknote,
+  ReceiptText,
+  Printer,
+  Candy,
+  PencilRuler,
+  IceCream2,
+  Wallet,
 } from 'lucide-react'
 
-import { api, type Product, type Debt, type Sale, type SaleItemInput } from '../api'
+import {
+  api,
+  type Product,
+  type Debt,
+  type Sale,
+  type SaleItemInput,
+  type CashSummary,
+  type Customer,
+} from '../api'
+import { useAuth } from '../auth'
 import Shell from '../components/Shell'
 import Kpi from '../components/Kpi'
 import Panel from '../components/Panel'
@@ -27,33 +42,73 @@ type CartItem = {
   quantity: number
 }
 
+function categoryStyle(name: string) {
+  const n = name.toLowerCase()
+  if (n.includes('impresion')) {
+    return { color: '#1d4ed8', bg: '#eff6ff', bar: 'cat-bar-impresiones', icon: Printer }
+  }
+  if (n.includes('golosina')) {
+    return { color: '#c2410c', bg: '#fff7ed', bar: 'cat-bar-golosinas', icon: Candy }
+  }
+  if (n.includes('util') || n.includes('útil')) {
+    return { color: '#6d28d9', bg: '#f5f3ff', bar: 'cat-bar-utiles', icon: PencilRuler }
+  }
+  if (n.includes('chupete')) {
+    return { color: '#047857', bg: '#ecfdf5', bar: 'cat-bar-chupetes', icon: IceCream2 }
+  }
+  return { color: '#475569', bg: '#f1f5f9', bar: 'cat-bar-default', icon: Package }
+}
+
+function methodLabel(method: string) {
+  const m = (method || '').toLowerCase()
+  if (m === 'efectivo') return 'Efectivo'
+  if (m === 'yape') return 'Yape'
+  if (m === 'plin') return 'Plin'
+  if (m === 'tarjeta') return 'Tarjeta'
+  if (m === 'transferencia') return 'Transferencia'
+  if (m === 'credito') return 'Crédito'
+  return method || '—'
+}
+
 export default function Dashboard() {
+  const { user } = useAuth()
   const [sales, setSales] = useState<Sale[]>([])
   const [debts, setDebts] = useState<Debt[]>([])
   const [products, setProducts] = useState<Product[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [cashSummary, setCashSummary] = useState<CashSummary | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [loading, setLoading] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [searchProduct, setSearchProduct] = useState('')
   const [cart, setCart] = useState<CartItem[]>([])
   const [paymentMethod, setPaymentMethod] = useState('Efectivo')
   const [notes, setNotes] = useState('')
 
   async function load() {
+    setRefreshing(true)
     try {
-      const [salesData, debtsData, productsData] = await Promise.all([
-        api.sales(),
-        api.debts(),
-        api.products(),
-      ])
+      const [salesData, debtsData, productsData, customersData, summaryData] =
+        await Promise.all([
+          api.sales(),
+          api.debts(),
+          api.products(),
+          api.customers(),
+          api.cashSummary(),
+        ])
 
       setSales(salesData)
       setDebts(debtsData)
       setProducts(productsData)
+      setCustomers(customersData)
+      setCashSummary(summaryData)
       setError('')
     } catch (e) {
       setError((e as Error).message)
+    } finally {
+      setRefreshing(false)
     }
   }
 
@@ -63,7 +118,6 @@ export default function Dashboard() {
 
   const availableProducts = useMemo(() => {
     const term = searchProduct.trim().toLowerCase()
-
     if (!term) return []
 
     return products
@@ -71,7 +125,8 @@ export default function Dashboard() {
       .filter(
         (p) =>
           p.name.toLowerCase().includes(term) ||
-          p.sku.toLowerCase().includes(term),
+          p.sku.toLowerCase().includes(term) ||
+          (p.category_name || '').toLowerCase().includes(term),
       )
       .slice(0, 8)
   }, [products, searchProduct])
@@ -84,7 +139,7 @@ export default function Dashboard() {
 
     if (existing) {
       if (existing.quantity >= product.stock) {
-        setError(`Solo hay ${product.stock} unidades de ${product.name}.`)
+        setError(`Stock máximo alcanzado para ${product.name} (${product.stock} und.).`)
         return
       }
 
@@ -112,7 +167,7 @@ export default function Dashboard() {
     }
 
     if (quantity > product.stock) {
-      setError(`Solo hay ${product.stock} unidades de ${product.name}.`)
+      setError(`Solo hay ${product.stock} unidades disponibles de ${product.name}.`)
       return
     }
 
@@ -125,14 +180,11 @@ export default function Dashboard() {
   }
 
   function removeFromCart(productId: number) {
-    setCart((current) =>
-      current.filter((item) => item.product.id !== productId),
-    )
+    setCart((current) => current.filter((item) => item.product.id !== productId))
   }
 
-  const total = cart.reduce(
-    (sum, item) =>
-      sum + Number(item.product.sale_price) * item.quantity,
+  const cartTotal = cart.reduce(
+    (sum, item) => sum + Number(item.product.sale_price) * item.quantity,
     0,
   )
 
@@ -171,7 +223,7 @@ export default function Dashboard() {
       setPaymentMethod('Efectivo')
       setNotes('')
       setShowForm(false)
-      setSuccess('¡Venta registrada correctamente!')
+      setSuccess('Venta registrada correctamente en la base de datos.')
       await load()
     } catch (e) {
       setError((e as Error).message)
@@ -180,46 +232,91 @@ export default function Dashboard() {
     }
   }
 
-  const today = sales.reduce((sum, item) => {
-    const saleDate = item.sale_date ? new Date(item.sale_date) : null
+  const pendingDebts = useMemo(
+    () => debts.filter((d) => Number(d.balance || 0) > 0),
+    [debts],
+  )
 
-    if (!saleDate || Number.isNaN(saleDate.getTime())) return sum
+  const totalPending = useMemo(
+    () => pendingDebts.reduce((sum, d) => sum + Number(d.balance || 0), 0),
+    [pendingDebts],
+  )
 
-    const now = new Date()
-    const isToday =
-      saleDate.getFullYear() === now.getFullYear() &&
-      saleDate.getMonth() === now.getMonth() &&
-      saleDate.getDate() === now.getDate()
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.active).length,
+    [products],
+  )
 
-    return isToday && item.status !== 'Anulada'
-      ? sum + Number(item.total || 0)
-      : sum
-  }, 0)
+  const salesToday = Number(cashSummary?.sales_total || 0)
+  const collectedToday = Number(cashSummary?.collected_total || 0)
+  const salesCountToday = Number(cashSummary?.sales_count || 0)
+
+  const maxCategoryTotal = useMemo(() => {
+    const totals = cashSummary?.categories.map((c) => c.total) || []
+    return Math.max(...totals, 1)
+  }, [cashSummary])
+
+  const totalCategoriesSum = useMemo(
+    () => (cashSummary?.categories || []).reduce((sum, c) => sum + c.total, 0),
+    [cashSummary],
+  )
 
   function productName(productId: number) {
-    return products.find((p) => p.id === productId)?.name
-      ?? `Producto #${productId}`
+    return products.find((p) => p.id === productId)?.name ?? `Producto #${productId}`
   }
 
+  function customerName(customerId: number) {
+    return customers.find((c) => c.id === customerId)?.name ?? `Cliente #${customerId}`
+  }
+
+  const firstName = (user?.full_name || 'Administrador').split(' ')[0]
+
   return (
-    <Shell title="Dashboard" subtitle="Este es el resumen de tu negocio hoy.">
-      <div className="welcome-strip">
-        <div>
-          <span className="welcome-tag">HEGORAS</span>
-          <h2>Bienvenido <span>✦</span></h2>
-          <p>Este es el resumen de tu operación. ¡Que tengas un excelente día!</p>
+    <Shell
+      title="Panel general"
+      subtitle="Resumen ejecutivo de ventas, ingresos por categoría y cuentas por cobrar."
+    >
+      {/* Banner ejecutivo */}
+      <section className="exec-banner">
+        <div className="exec-banner-info">
+          <span className="exec-badge">RESUMEN OPERATIVO</span>
+          <h2>Buen día, {firstName}</h2>
+          <p>
+            Supervisa en tiempo real las ventas por categoría, el flujo de caja y
+            el estado de las cuentas pendientes de Internet Hegoras.
+          </p>
         </div>
 
-        <div className="welcome-art">
-          <div className="art-circle">
-            <TrendingUp size={30} />
-          </div>
-          <div>
-            <b>Tu negocio, en orden</b>
-            <small>Controla ventas, caja e inventario.</small>
-          </div>
+        <div className="exec-banner-actions">
+          <button
+            type="button"
+            className="btn btn-light exec-btn-ghost"
+            onClick={() => void load()}
+            disabled={refreshing}
+          >
+            <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
+            Actualizar
+          </button>
+
+          <NavLink to="/mantenimientos/caja" className="btn btn-light exec-btn-ghost">
+            <Banknote size={15} />
+            Ir a caja
+          </NavLink>
+
+          <button
+            type="button"
+            className="btn exec-btn-primary"
+            onClick={() => {
+              setShowForm((current) => !current)
+              setError('')
+              setSuccess('')
+            }}
+          >
+            {showForm ? <X size={15} /> : <Plus size={15} />}
+            {showForm ? 'Cerrar formulario' : 'Nueva venta'}
+          </button>
         </div>
-      </div>
+      </section>
 
       {error && (
         <div className="error" role="alert">
@@ -239,35 +336,44 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div className="kpi-grid three">
-        <Kpi
-          label="Productos registrados"
-          value={String(products.length)}
-          icon={Package}
-          tone="blue"
-          note="En el catálogo"
-        />
-        <Kpi
-          label="Cuentas pendientes"
-          value={money(debts.reduce((sum, d) => sum + Number(d.balance || 0), 0))}
-          icon={CreditCard}
-          tone="orange"
-          note="Saldo por cobrar"
-        />
+      {/* 4 KPIs ejecutivos */}
+      <div className="kpi-grid four-kpi">
         <Kpi
           label="Ventas de hoy"
-          value={money(today)}
+          value={money(salesToday)}
           icon={CircleDollarSign}
+          tone="blue"
+          note={`${salesCountToday} operación(es) registrada(s)`}
+        />
+        <Kpi
+          label="Cobrado en caja"
+          value={money(collectedToday)}
+          icon={Wallet}
           tone="green"
-          note="Ventas no anuladas"
+          note="Efectivo, digital y abonos"
+        />
+        <Kpi
+          label="Saldo por cobrar"
+          value={money(totalPending)}
+          icon={CreditCard}
+          tone="orange"
+          note={`${pendingDebts.length} cuenta(s) pendiente(s)`}
+        />
+        <Kpi
+          label="Productos activos"
+          value={String(activeProducts)}
+          icon={Package}
+          tone="violet"
+          note={`${products.length} registrado(s) en catálogo`}
         />
       </div>
 
       <div className="dashboard-grid">
+        {/* Columna principal */}
         <div className="stack">
           <Panel
             title="Registro de ventas"
-            subtitle="Productos, útiles escolares y golosinas"
+            subtitle="Últimas transacciones realizadas y registro rápido"
             action={
               <button
                 type="button"
@@ -278,7 +384,7 @@ export default function Dashboard() {
                   setSuccess('')
                 }}
               >
-                {showForm ? <X size={16} /> : <Plus size={16} />}
+                {showForm ? <X size={15} /> : <Plus size={15} />}
                 {showForm ? 'Cancelar' : 'Nueva venta'}
               </button>
             }
@@ -286,14 +392,14 @@ export default function Dashboard() {
             {showForm && (
               <form className="inline-form" onSubmit={submit}>
                 <div className="product-search-field">
-                  <label htmlFor="product-search">Buscar producto por nombre o SKU</label>
+                  <label htmlFor="product-search">Buscar producto por nombre, SKU o categoría</label>
                   <div className="search-input-wrap">
                     <Search size={17} />
                     <input
                       id="product-search"
                       type="text"
                       autoComplete="off"
-                      placeholder="Ej.: lapicero, chupete, cuaderno..."
+                      placeholder="Ej.: lapicero, impresión, chupete..."
                       value={searchProduct}
                       onChange={(e) => setSearchProduct(e.target.value)}
                     />
@@ -310,18 +416,20 @@ export default function Dashboard() {
                         >
                           <span className="suggestion-info">
                             <b>{product.name}</b>
-                            <small>SKU: {product.sku}</small>
+                            <small>
+                              SKU: {product.sku} · {product.category_name || 'Sin categoría'}
+                            </small>
                           </span>
                           <span className="suggestion-price">
                             {money(Number(product.sale_price))}
-                            <Plus size={16} />
+                            <Plus size={15} />
                           </span>
                         </button>
                       ))}
 
                       {availableProducts.length === 0 && (
                         <p className="no-products-found">
-                          No se encontraron productos disponibles.
+                          No se encontraron productos disponibles con stock.
                         </p>
                       )}
                     </div>
@@ -329,7 +437,7 @@ export default function Dashboard() {
                 </div>
 
                 <div className="cart-section">
-                  <h3>Productos seleccionados</h3>
+                  <h3>Detalle seleccionado</h3>
 
                   {cart.length === 0 ? (
                     <Empty text="Busca un producto arriba para agregarlo a la venta." />
@@ -341,7 +449,7 @@ export default function Dashboard() {
                             <th>Producto</th>
                             <th>Precio</th>
                             <th>Cantidad</th>
-                            <th>Importe</th>
+                            <th className="num-col">Importe</th>
                             <th></th>
                           </tr>
                         </thead>
@@ -352,7 +460,7 @@ export default function Dashboard() {
                                 <b>{item.product.name}</b>
                                 <small className="cart-sku">{item.product.sku}</small>
                               </td>
-                              <td>{money(Number(item.product.sale_price))}</td>
+                              <td className="num-val">{money(Number(item.product.sale_price))}</td>
                               <td>
                                 <input
                                   className="quantity-input"
@@ -362,14 +470,11 @@ export default function Dashboard() {
                                   value={item.quantity}
                                   aria-label={`Cantidad de ${item.product.name}`}
                                   onChange={(e) =>
-                                    changeQuantity(
-                                      item.product.id,
-                                      Number(e.target.value),
-                                    )
+                                    changeQuantity(item.product.id, Number(e.target.value))
                                   }
                                 />
                               </td>
-                              <td>
+                              <td className="num-col num-val">
                                 <b>{money(Number(item.product.sale_price) * item.quantity)}</b>
                               </td>
                               <td>
@@ -379,7 +484,7 @@ export default function Dashboard() {
                                   title="Quitar producto"
                                   onClick={() => removeFromCart(item.product.id)}
                                 >
-                                  <Trash2 size={16} />
+                                  <Trash2 size={15} />
                                 </button>
                               </td>
                             </tr>
@@ -398,19 +503,19 @@ export default function Dashboard() {
                       onChange={(e) => setPaymentMethod(e.target.value)}
                     >
                       <option value="Efectivo">Efectivo</option>
-                      <option value="Tarjeta">Tarjeta</option>
-                      <option value="Transferencia">Transferencia</option>
                       <option value="Yape">Yape</option>
                       <option value="Plin">Plin</option>
+                      <option value="Tarjeta">Tarjeta</option>
+                      <option value="Transferencia">Transferencia</option>
                     </select>
                   </label>
 
                   <label>
-                    Nota (opcional)
+                    Observación (opcional)
                     <input
                       type="text"
                       maxLength={500}
-                      placeholder="Detalle de la venta"
+                      placeholder="Referencia o detalle de la venta"
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
                     />
@@ -418,13 +523,15 @@ export default function Dashboard() {
                 </div>
 
                 <div className="sale-total">
-                  <span>Total de productos: <b>{cart.reduce((sum, item) => sum + item.quantity, 0)}</b></span>
-                  <strong>Total: {money(total)}</strong>
+                  <span>
+                    Unidades: <b>{cart.reduce((sum, item) => sum + item.quantity, 0)}</b>
+                  </span>
+                  <strong className="num-val">Total: {money(cartTotal)}</strong>
                 </div>
 
                 <div className="sale-form-actions">
                   <button
-                    className="btn btn-secondary"
+                    className="btn btn-light"
                     type="button"
                     onClick={() => {
                       setCart([])
@@ -434,7 +541,7 @@ export default function Dashboard() {
                       setError('')
                     }}
                   >
-                    <Trash2 size={16} /> Limpiar
+                    <Trash2 size={15} /> Limpiar
                   </button>
 
                   <button
@@ -442,8 +549,12 @@ export default function Dashboard() {
                     type="submit"
                     disabled={loading || cart.length === 0}
                   >
-                    {loading ? <RefreshCw className="spin" size={16} /> : <CheckCircle2 size={16} />}
-                    {loading ? 'Guardando...' : 'Registrar venta'}
+                    {loading ? (
+                      <RefreshCw className="spin" size={15} />
+                    ) : (
+                      <CheckCircle2 size={15} />
+                    )}
+                    {loading ? 'Registrando...' : 'Confirmar venta'}
                   </button>
                 </div>
               </form>
@@ -453,35 +564,53 @@ export default function Dashboard() {
               <table>
                 <thead>
                   <tr>
-                    <th>N.º de venta</th>
-                    <th>Productos</th>
+                    <th>Comprobante</th>
+                    <th>Detalle</th>
                     <th>Fecha</th>
                     <th>Pago</th>
-                    <th>Total</th>
+                    <th className="num-col">Total</th>
                     <th>Estado</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sales.map((item) => (
+                  {sales.slice(0, 10).map((item) => (
                     <tr key={item.id}>
-                      <td><b>{item.sale_number}</b></td>
+                      <td>
+                        <span className="sku">{item.sale_number}</span>
+                      </td>
                       <td>
                         {item.items?.length
-                          ? item.items.map((detail) =>
-                              `${productName(detail.product_id)} × ${detail.quantity}`,
-                            ).join(', ')
+                          ? item.items
+                              .map(
+                                (detail) =>
+                                  `${detail.product_name || productName(detail.product_id)} × ${detail.quantity}`,
+                              )
+                              .join(', ')
                           : 'Sin detalle'}
                       </td>
-                      <td>
+                      <td className="muted-cell">
                         {item.sale_date
-                          ? new Date(item.sale_date).toLocaleString('es-PE')
+                          ? new Date(item.sale_date).toLocaleString('es-PE', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
                           : '—'}
                       </td>
-                      <td>{item.payment_method}</td>
-                      <td><b>{money(Number(item.total))}</b></td>
                       <td>
-                        <span className={`status ${item.status === 'Anulada' ? 'pending' : 'paid'}`}>
-                          {item.status}
+                        <span className="method-pill">{methodLabel(item.payment_method)}</span>
+                      </td>
+                      <td className="num-col num-val">
+                        <b>{money(Number(item.total))}</b>
+                      </td>
+                      <td>
+                        <span
+                          className={`status ${
+                            item.status.toLowerCase() === 'anulada' ? 'pending' : 'paid'
+                          }`}
+                        >
+                          {item.status.charAt(0).toUpperCase() + item.status.slice(1)}
                         </span>
                       </td>
                     </tr>
@@ -490,16 +619,17 @@ export default function Dashboard() {
               </table>
 
               {!sales.length && (
-                <Empty text="Aún no hay ventas registradas. Usa Nueva venta para comenzar." />
+                <Empty text="No hay ventas registradas todavía. Usa Nueva venta para comenzar." />
               )}
             </div>
           </Panel>
         </div>
 
+        {/* Columna lateral ejecutiva */}
         <div className="stack">
           <Panel
             title="Cuentas por cobrar"
-            subtitle="Seguimiento de deudas"
+            subtitle="Saldos pendientes más recientes"
             action={
               <NavLink className="text-link" to="/mantenimientos/pagos">
                 Ver todas <ArrowUpRight size={14} />
@@ -507,55 +637,144 @@ export default function Dashboard() {
             }
           >
             <div className="debt-list">
-              {debts.slice(0, 4).map((d) => (
-                <div className="debt-item" key={d.id}>
-                  <div className="debt-avatar">
-                    {String(d.customer_id).slice(0, 1)}
+              {pendingDebts.slice(0, 4).map((d) => {
+                const name = customerName(d.customer_id)
+                return (
+                  <div className="debt-item" key={d.id}>
+                    <div className="debt-avatar">{name.slice(0, 1).toUpperCase()}</div>
+                    <div className="debt-name">
+                      <b>{name}</b>
+                      <small>{d.description || 'Cuenta por cobrar'}</small>
+                    </div>
+                    <div className="debt-amount">
+                      <b className="num-val">{money(Number(d.balance || 0))}</b>
+                      <span className="status pending">
+                        {Number(d.paid_amount || 0) > 0 ? 'Parcial' : 'Pendiente'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="debt-name">
-                    <b>Cliente #{d.customer_id}</b>
-                    <small>{d.description || 'Cuenta por cobrar'}</small>
-                  </div>
-                  <div className="debt-amount">
-                    <b>{money(Number(d.balance || 0))}</b>
-                    <span className={`status ${d.status === 'Pagado' ? 'paid' : 'pending'}`}>
-                      {d.status}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
 
-              {!debts.length && <Empty text="No hay cuentas por cobrar." />}
+              {!pendingDebts.length && (
+                <Empty text="No hay cuentas con saldo pendiente." />
+              )}
             </div>
           </Panel>
 
           <Panel
-            title="Resumen de caja"
-            subtitle="Totales calculados a partir de la información disponible"
+            title="Resumen de caja hoy"
+            subtitle="Distribución por método de cobro"
             action={
               <NavLink className="text-link" to="/mantenimientos/caja">
-                Ver caja <ArrowUpRight size={14} />
+                Arqueo <ArrowUpRight size={14} />
               </NavLink>
             }
           >
             <div className="cash-summary">
               <div>
-                <span>Ventas de hoy</span>
-                <b>{money(today)}</b>
+                <span>
+                  <i className="dot green-dot" />
+                  Efectivo
+                </span>
+                <b className="num-val">{money(cashSummary?.payment_methods.cash || 0)}</b>
               </div>
               <div>
-                <span>Saldo por cobrar</span>
-                <b>{money(debts.reduce((sum, d) => sum + Number(d.balance || 0), 0))}</b>
+                <span>
+                  <i className="dot purple-dot" />
+                  Yape / Plin
+                </span>
+                <b className="num-val">{money(cashSummary?.payment_methods.digital || 0)}</b>
               </div>
               <div>
-                <span>Productos registrados</span>
-                <b>{products.length}</b>
+                <span>
+                  <i className="dot blue-dot" />
+                  Tarjeta / Transferencia
+                </span>
+                <b className="num-val">
+                  {money(
+                    (cashSummary?.payment_methods.card || 0) +
+                      (cashSummary?.payment_methods.transfer || 0),
+                  )}
+                </b>
+              </div>
+              <div>
+                <span>
+                  <i className="dot orange-dot" />
+                  Abonos recibidos hoy
+                </span>
+                <b className="num-val">{money(cashSummary?.payment_methods.paid_today || 0)}</b>
+              </div>
+              <div className="cash-total">
+                <span>Total cobrado</span>
+                <b className="num-val">{money(collectedToday)}</b>
               </div>
             </div>
 
             <div className="cash-hint">
-              <CheckCircle2 size={16} />
-              Los importes se calculan con los datos recibidos de la API.
+              <ReceiptText size={15} />
+              <span>
+                Para descontar el monto que se queda en caja y guardar el cierre,
+                accede al módulo <b>Caja y arqueo</b>.
+              </span>
+            </div>
+          </Panel>
+
+          <Panel
+            title="Ventas por categoría"
+            subtitle="Participación de hoy en caja"
+            action={
+              <NavLink className="text-link" to="/mantenimientos/caja">
+                Ver detalle <ArrowUpRight size={14} />
+              </NavLink>
+            }
+          >
+            <div className="exec-cat-list">
+              {(cashSummary?.categories || []).map((cat) => {
+                const meta = categoryStyle(cat.name)
+                const Icon = meta.icon
+                const pct =
+                  totalCategoriesSum > 0
+                    ? Math.round((cat.total / totalCategoriesSum) * 100)
+                    : 0
+                const barWidth =
+                  cat.total > 0 ? Math.max(6, (cat.total / maxCategoryTotal) * 100) : 0
+
+                return (
+                  <div className="exec-cat-row" key={cat.name}>
+                    <div className="exec-cat-head">
+                      <span className="exec-cat-label">
+                        <span
+                          className="exec-cat-icon"
+                          style={{ color: meta.color, background: meta.bg }}
+                        >
+                          <Icon size={15} />
+                        </span>
+                        <span>
+                          <b>{cat.name}</b>
+                          <small>{cat.quantity} und.</small>
+                        </span>
+                      </span>
+
+                      <span className="exec-cat-amount">
+                        <b className="num-val">{money(cat.total)}</b>
+                        <small>{pct}%</small>
+                      </span>
+                    </div>
+
+                    <div className="exec-cat-track">
+                      <div
+                        className={`exec-cat-fill ${meta.bar}`}
+                        style={{ width: `${barWidth}%` }}
+                      />
+                    </div>
+                  </div>
+                )
+              })}
+
+              {!cashSummary?.categories.length && (
+                <Empty text="Sin datos de categorías disponibles." />
+              )}
             </div>
           </Panel>
         </div>

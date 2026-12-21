@@ -1,6 +1,5 @@
-
-import { useState } from 'react'
-import { NavLink } from 'react-router-dom'
+import { useState } from "react";
+import { NavLink, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
   Package,
@@ -9,19 +8,39 @@ import {
   FileText,
   Menu,
   X,
-  ShoppingBag,
-} from 'lucide-react'
+  LogOut,
+  KeyRound,
+  Building2,
+} from "lucide-react";
 
-const navigation = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/mantenimientos/productos', label: 'Productos', icon: Package },
-  { to: '/mantenimientos/pagos', label: 'Deudas / Cuentas por cobrar', icon: Wallet },
-  { to: '/mantenimientos/caja', label: 'Caja / Arqueo', icon: Banknote },
-  { to: '/reportes', label: 'Reportes', icon: FileText },
-]
+import { useAuth, userInitials, userRoleLabel } from "../auth";
+import ChangePasswordModal from "./ChangePasswordModal";
+
+const operationsNav = [
+  { to: "/", label: "Panel general", icon: LayoutDashboard },
+  { to: "/mantenimientos/productos", label: "Productos y ventas", icon: Package },
+  {
+    to: "/mantenimientos/pagos",
+    label: "Cuentas por cobrar",
+    icon: Wallet,
+  },
+];
+
+const controlNav = [
+  { to: "/mantenimientos/caja", label: "Caja y arqueo", icon: Banknote },
+  { to: "/reportes", label: "Reportes", icon: FileText },
+];
 
 export default function Sidebar() {
-  const [open, setOpen] = useState(false)
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [showPwModal, setShowPwModal] = useState(false);
+
+  async function handleLogout() {
+    await logout();
+    navigate("/login", { replace: true });
+  }
 
   return (
     <>
@@ -30,27 +49,24 @@ export default function Sidebar() {
         onClick={() => setOpen(!open)}
         aria-label="Abrir menú"
       >
-        <Menu size={21} />
+        <Menu size={20} />
       </button>
 
       {open && (
-        <div
-          className="mobile-shade"
-          onClick={() => setOpen(false)}
-        />
+        <div className="mobile-shade" onClick={() => setOpen(false)} />
       )}
 
-      <aside className={`sidebar ${open ? 'sidebar-open' : ''}`}>
+      <aside className={`sidebar ${open ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-mark">
-            <ShoppingBag size={23} />
-          </div>
+  <img src="/src/images/logo.jpeg" alt="Logo de la empresa" />
+</div>
 
-          <div>
+          <div className="brand-text">
             <b>
               HEG<span>ORAS</span>
             </b>
-            <small>INTERNET</small>
+            <small>GESTIÓN COMERCIAL</small>
           </div>
 
           <button
@@ -58,63 +74,84 @@ export default function Sidebar() {
             onClick={() => setOpen(false)}
             aria-label="Cerrar menú"
           >
-            <X />
+            <X size={18} />
           </button>
         </div>
 
-        <div className="workspace">
-          <div className="workspace-logo">N</div>
-
-          <div>
-            <b>Internet Hegoras</b>
-            <small>Panel de negocio</small>
-          </div>
-
-          <span className="online-dot" />
-        </div>
-
-        <p className="nav-caption">MENÚ PRINCIPAL</p>
+        <p className="nav-caption">OPERACIÓN</p>
 
         <nav>
-          {navigation.map(({ to, label, icon: Icon }) => (
+          {operationsNav.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
-              end={to === '/'}
+              end={to === "/"}
               onClick={() => setOpen(false)}
               className={({ isActive }) =>
-                `nav-link ${isActive ? 'active' : ''}`
+                `nav-link ${isActive ? "active" : ""}`
               }
             >
-              <Icon size={19} />
+              <Icon size={18} />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </nav>
+
+        <p className="nav-caption nav-caption-spaced">CONTROL Y FINANZAS</p>
+
+        <nav>
+          {controlNav.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              onClick={() => setOpen(false)}
+              className={({ isActive }) =>
+                `nav-link ${isActive ? "active" : ""}`
+              }
+            >
+              <Icon size={18} />
               <span>{label}</span>
             </NavLink>
           ))}
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="help-card">
-            <div className="help-icon">✦</div>
+          <div className="user-mini">
+            <div className="avatar">{userInitials(user?.full_name)}</div>
 
-            <b>¿Necesitas ayuda?</b>
-
-            <p>
-              Revisa tus movimientos y mantén tu negocio al día.
-            </p>
+            <div className="user-mini-meta">
+              <b>{user?.full_name || "Usuario"}</b>
+              <small>{userRoleLabel(user?.role)}</small>
+            </div>
           </div>
 
-          <div className="user-mini">
-            <div className="avatar">DR</div>
-
-            <div>
-              <b>Dulce Ramos</b>
-              <small>Administradora</small>
-            </div>
-
-            <span className="user-menu">•••</span>
+          <div className="sidebar-user-actions">
+            <button
+              type="button"
+              className="sidebar-action-btn"
+              onClick={() => setShowPwModal(true)}
+              title="Cambiar contraseña"
+            >
+              <KeyRound size={14} />
+              <span>Clave</span>
+            </button>
+            <button
+              type="button"
+              className="sidebar-action-btn danger"
+              onClick={() => void handleLogout()}
+              title="Cerrar sesión"
+            >
+              <LogOut size={14} />
+              <span>Salir</span>
+            </button>
           </div>
         </div>
       </aside>
+
+      <ChangePasswordModal
+        open={showPwModal}
+        onClose={() => setShowPwModal(false)}
+      />
     </>
-  )
+  );
 }

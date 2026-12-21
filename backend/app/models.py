@@ -182,9 +182,20 @@ class CashClosing(Base):
     expenses: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
     expected_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     counted_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
-    difference: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
+    # NOTE: difference is a PostgreSQL GENERATED ALWAYS column (counted_amount - expected_amount)
+    difference: Mapped[float | None] = mapped_column(
+        Numeric(12, 2), Computed("counted_amount - expected_amount"), nullable=True
+    )
+    bills_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    coins_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    digital_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    other_counted_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    business_date: Mapped[object | None] = mapped_column(Date, nullable=True)
+    created_by: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id"), nullable=True
+    )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    status: Mapped[str] = mapped_column(String, nullable=False, default="Cerrada")
+    status: Mapped[str] = mapped_column(String, nullable=False, default="cerrada")
     created_at: Mapped[object] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -214,3 +225,44 @@ class CashMovement(Base):
     created_at: Mapped[object] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(60), nullable=False, unique=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(150), nullable=True, unique=True)
+    role: Mapped[str] = mapped_column(String(30), nullable=False, default="admin")
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_login_at: Mapped[object | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[object] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[object] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    sessions = relationship(
+        "UserSession", back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[object] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[object] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    user = relationship("User", back_populates="sessions")
