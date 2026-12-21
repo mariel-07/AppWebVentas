@@ -103,9 +103,10 @@ allowed_origins = [
 configured_origin = getattr(settings, "frontend_origin", None)
 
 if configured_origin:
-    configured_origin = configured_origin.rstrip("/")
-    if configured_origin not in allowed_origins:
-        allowed_origins.append(configured_origin)
+    for origin in str(configured_origin).split(","):
+        clean_origin = origin.strip().rstrip("/")
+        if clean_origin and clean_origin not in allowed_origins:
+            allowed_origins.append(clean_origin)
 
 app.add_middleware(
     CORSMiddleware,
@@ -1303,13 +1304,14 @@ def create_sale(
 
         db.flush()
 
-        if payment_method != "credito" and sale_status == "completada":
+        if total > 0 and payment_method != "credito" and sale_status == "completada":
             cats_text = ", ".join(category_names)
+            concept_text = f"Venta {sale.sale_number} ({cats_text})"[:200]
             db.add(
                 CashMovement(
                     sale_id=sale.id,
                     movement_type="ingreso",
-                    concept=f"Venta {sale.sale_number} ({cats_text})",
+                    concept=concept_text,
                     amount=total,
                     payment_method=normalize_cash_payment_method(
                         payment_method

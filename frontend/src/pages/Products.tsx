@@ -791,6 +791,32 @@ export default function Products() {
                     <strong>{money(total)}</strong>
                   </div>
 
+                  {error && (
+                    <div className="error" role="alert" style={{ marginTop: 14, marginBottom: 0 }}>
+                      <span>{error}</span>
+                      <button
+                        type="button"
+                        onClick={() => setError('')}
+                        aria-label="Cerrar error"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                  )}
+
+                  {success && (
+                    <div className="success" role="status" style={{ marginTop: 14, marginBottom: 0 }}>
+                      <span>{success}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSuccess('')}
+                        aria-label="Cerrar mensaje"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     className="btn btn-primary sale-submit-btn"

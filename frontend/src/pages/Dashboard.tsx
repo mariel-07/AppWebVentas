@@ -590,6 +590,15 @@ export default function Dashboard() {
                   </label>
                 </div>
 
+                {error && (
+                  <div className="error" role="alert" style={{ marginBottom: 0 }}>
+                    <span>{error}</span>
+                    <button type="button" onClick={() => setError('')} aria-label="Cerrar error">
+                      <X size={16} />
+                    </button>
+                  </div>
+                )}
+
                 <div className="dash-sale-footer">
                   <div className="dash-sale-total">
                     <span>
