@@ -11,6 +11,7 @@ import {
   CircleDollarSign,
   ArrowUpRight,
   Plus,
+  Minus,
   Banknote,
   ReceiptText,
   Printer,
@@ -150,6 +151,18 @@ export default function Dashboard() {
     }
 
     setSearchProduct('')
+  }
+
+  function toggleNewSaleForm() {
+    setShowForm((current) => {
+      const next = !current
+      if (next) {
+        void load()
+      }
+      return next
+    })
+    setError('')
+    setSuccess('')
   }
 
   function changeQuantity(productId: number, quantity: number) {
@@ -296,11 +309,7 @@ export default function Dashboard() {
           <button
             type="button"
             className="btn exec-btn-primary"
-            onClick={() => {
-              setShowForm((current) => !current)
-              setError('')
-              setSuccess('')
-            }}
+            onClick={toggleNewSaleForm}
           >
             {showForm ? <X size={15} /> : <Plus size={15} />}
             {showForm ? 'Cerrar formulario' : 'Nueva venta'}
@@ -368,11 +377,7 @@ export default function Dashboard() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  setShowForm((current) => !current)
-                  setError('')
-                  setSuccess('')
-                }}
+                onClick={toggleNewSaleForm}
               >
                 {showForm ? <X size={15} /> : <Plus size={15} />}
                 {showForm ? 'Cancelar' : 'Nueva venta'}
@@ -380,64 +385,114 @@ export default function Dashboard() {
             }
           >
             {showForm && (
-              <form className="inline-form" onSubmit={submit}>
-                <div className="product-search-field">
-                  <label htmlFor="product-search">Buscar producto por nombre, SKU o categoría</label>
-                  <div className="search-input-wrap">
+              <form className="dash-sale-form" onSubmit={submit}>
+                <div className="dash-sale-search">
+                  <label htmlFor="product-search">
+                    Buscar producto por nombre, SKU o categoría
+                  </label>
+                  <div className="dash-search-box">
                     <Search size={17} />
                     <input
                       id="product-search"
                       type="text"
                       autoComplete="off"
-                      placeholder="Ej.: lapicero, impresión, chupete..."
+                      placeholder="Escribe el nombre del producto (ej.: Inka Cola, Fanta, Sporade...)"
                       value={searchProduct}
                       onChange={(e) => setSearchProduct(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && searchProduct.trim()) {
+                          e.preventDefault()
+                          if (availableProducts.length > 0) {
+                            addToCart(availableProducts[0])
+                          }
+                        }
+                      }}
                     />
+                    {searchProduct && (
+                      <button
+                        type="button"
+                        className="dash-search-clear"
+                        onClick={() => setSearchProduct('')}
+                        aria-label="Limpiar búsqueda"
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
                   </div>
 
                   {searchProduct.trim() !== '' && (
-                    <div className="product-suggestions">
-                      {availableProducts.map((product) => (
-                        <button
-                          type="button"
-                          key={product.id}
-                          className="product-suggestion"
-                          onClick={() => addToCart(product)}
-                        >
-                          <span className="suggestion-info">
-                            <b>{product.name}</b>
-                            <small>
-                              SKU: {product.sku} · {product.category_name || 'Sin categoría'}
-                            </small>
-                          </span>
-                          <span className="suggestion-price">
-                            {money(Number(product.sale_price))}
-                            <Plus size={15} />
-                          </span>
-                        </button>
-                      ))}
+                    <div className="dash-suggestions" role="listbox">
+                      {availableProducts.map((product) => {
+                        const catLabel = product.category_name || 'Sin categoría'
+                        const meta = categoryStyle(catLabel)
+                        const CatIcon = meta.icon
+                        return (
+                          <button
+                            type="button"
+                            key={product.id}
+                            className="dash-suggestion-item"
+                            onClick={() => addToCart(product)}
+                          >
+                            <span
+                              className="dash-suggestion-icon"
+                              style={{ color: meta.color, background: meta.bg }}
+                            >
+                              <CatIcon size={16} />
+                            </span>
+
+                            <span className="dash-suggestion-meta">
+                              <strong>{product.name}</strong>
+                              <small>
+                                <span>SKU: {product.sku}</span>
+                                <span
+                                  className="dash-suggestion-cat"
+                                  style={{ color: meta.color, background: meta.bg }}
+                                >
+                                  {catLabel}
+                                </span>
+                              </small>
+                            </span>
+
+                            <span className="dash-suggestion-price">
+                              <strong className="num-val">
+                                {money(Number(product.sale_price))}
+                              </strong>
+                              <span className="dash-add-pill">
+                                <Plus size={12} /> Agregar
+                              </span>
+                            </span>
+                          </button>
+                        )
+                      })}
 
                       {availableProducts.length === 0 && (
-                        <p className="no-products-found">
-                          No se encontraron productos disponibles con stock.
-                        </p>
+                        <div className="dash-no-results">
+                          No se encontraron productos activos que coincidan con “{searchProduct.trim()}”.
+                        </div>
                       )}
                     </div>
                   )}
                 </div>
 
-                <div className="cart-section">
-                  <h3>Detalle seleccionado</h3>
+                <div className="dash-cart-box">
+                  <div className="dash-cart-head">
+                    <h3>Productos seleccionados</h3>
+                    <span>
+                      {cart.length} {cart.length === 1 ? 'producto' : 'productos'}
+                    </span>
+                  </div>
 
                   {cart.length === 0 ? (
-                    <Empty text="Busca un producto arriba para agregarlo a la venta." />
+                    <div className="dash-cart-empty">
+                      Escribe arriba para filtrar y seleccionar los productos de la venta.
+                    </div>
                   ) : (
                     <div className="table-wrap">
                       <table>
                         <thead>
                           <tr>
                             <th>Producto</th>
-                            <th>Precio</th>
+                            <th className="num-col">Precio</th>
                             <th>Cantidad</th>
                             <th className="num-col">Importe</th>
                             <th></th>
@@ -448,20 +503,43 @@ export default function Dashboard() {
                             <tr key={item.product.id}>
                               <td>
                                 <b>{item.product.name}</b>
-                                <small className="cart-sku">{item.product.sku}</small>
+                                <small className="cart-sku">
+                                  {item.product.sku} · {item.product.category_name || 'Sin categoría'}
+                                </small>
                               </td>
-                              <td className="num-val">{money(Number(item.product.sale_price))}</td>
+                              <td className="num-col num-val">
+                                {money(Number(item.product.sale_price))}
+                              </td>
                               <td>
-                                <input
-                                  className="quantity-input"
-                                  type="number"
-                                  min="1"
-                                  value={item.quantity}
-                                  aria-label={`Cantidad de ${item.product.name}`}
-                                  onChange={(e) =>
-                                    changeQuantity(item.product.id, Number(e.target.value))
-                                  }
-                                />
+                                <div className="sale-quantity-control">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      changeQuantity(item.product.id, item.quantity - 1)
+                                    }
+                                    aria-label={`Reducir cantidad de ${item.product.name}`}
+                                  >
+                                    <Minus size={13} />
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={item.quantity}
+                                    aria-label={`Cantidad de ${item.product.name}`}
+                                    onChange={(e) =>
+                                      changeQuantity(item.product.id, Number(e.target.value))
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      changeQuantity(item.product.id, item.quantity + 1)
+                                    }
+                                    aria-label={`Aumentar cantidad de ${item.product.name}`}
+                                  >
+                                    <Plus size={13} />
+                                  </button>
+                                </div>
                               </td>
                               <td className="num-col num-val">
                                 <b>{money(Number(item.product.sale_price) * item.quantity)}</b>
@@ -484,7 +562,7 @@ export default function Dashboard() {
                   )}
                 </div>
 
-                <div className="sale-options">
+                <div className="dash-sale-fields">
                   <label>
                     Método de pago
                     <select
@@ -496,6 +574,7 @@ export default function Dashboard() {
                       <option value="Plin">Plin</option>
                       <option value="Tarjeta">Tarjeta</option>
                       <option value="Transferencia">Transferencia</option>
+                      <option value="Crédito">Crédito / Fiado</option>
                     </select>
                   </label>
 
@@ -511,40 +590,42 @@ export default function Dashboard() {
                   </label>
                 </div>
 
-                <div className="sale-total">
-                  <span>
-                    Unidades: <b>{cart.reduce((sum, item) => sum + item.quantity, 0)}</b>
-                  </span>
-                  <strong className="num-val">Total: {money(cartTotal)}</strong>
-                </div>
+                <div className="dash-sale-footer">
+                  <div className="dash-sale-total">
+                    <span>
+                      Unidades: <b>{cart.reduce((sum, item) => sum + item.quantity, 0)}</b>
+                    </span>
+                    <strong className="num-val">Total: {money(cartTotal)}</strong>
+                  </div>
 
-                <div className="sale-form-actions">
-                  <button
-                    className="btn btn-light"
-                    type="button"
-                    onClick={() => {
-                      setCart([])
-                      setSearchProduct('')
-                      setNotes('')
-                      setPaymentMethod('Efectivo')
-                      setError('')
-                    }}
-                  >
-                    <Trash2 size={15} /> Limpiar
-                  </button>
+                  <div className="dash-sale-actions">
+                    <button
+                      className="btn btn-light"
+                      type="button"
+                      onClick={() => {
+                        setCart([])
+                        setSearchProduct('')
+                        setNotes('')
+                        setPaymentMethod('Efectivo')
+                        setError('')
+                      }}
+                    >
+                      <Trash2 size={15} /> Limpiar
+                    </button>
 
-                  <button
-                    className="btn btn-primary"
-                    type="submit"
-                    disabled={loading || cart.length === 0}
-                  >
-                    {loading ? (
-                      <RefreshCw className="spin" size={15} />
-                    ) : (
-                      <CheckCircle2 size={15} />
-                    )}
-                    {loading ? 'Registrando...' : 'Confirmar venta'}
-                  </button>
+                    <button
+                      className="btn btn-primary"
+                      type="submit"
+                      disabled={loading || cart.length === 0}
+                    >
+                      {loading ? (
+                        <RefreshCw className="spin" size={15} />
+                      ) : (
+                        <CheckCircle2 size={15} />
+                      )}
+                      {loading ? 'Registrando...' : 'Confirmar venta'}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}

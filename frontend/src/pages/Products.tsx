@@ -195,13 +195,15 @@ export default function Products() {
     )
   }
 
-  function clearSale() {
+  function clearSale(preserveSuccess = false) {
     setCart([])
     setPaymentMethod('Efectivo')
     setNotes('')
     setProductSearch('')
     setError('')
-    setSuccess('')
+    if (!preserveSuccess) {
+      setSuccess('')
+    }
   }
 
   async function submitSale(e: FormEvent<HTMLFormElement>) {
@@ -222,8 +224,6 @@ export default function Products() {
         unit_price: Number(item.product.sale_price),
         discount: 0,
       })),
-      // Se envían en cero porque el backend actual todavía
-      // espera estos campos en el esquema de ventas.
       discount: 0,
       tax: 0,
       payment_method: paymentMethod,
@@ -236,11 +236,10 @@ export default function Products() {
     try {
       const sale = await api.addSale(payload)
 
+      clearSale(true)
       setSuccess(
-        `Venta ${sale.sale_number} registrada correctamente. Total: ${money(sale.total)}.`,
+        `Venta ${sale.sale_number} registrada correctamente en la base de datos. Total: ${money(sale.total)}.`,
       )
-
-      clearSale()
       await load()
     } catch (e) {
       setError((e as Error).message)
@@ -435,6 +434,7 @@ export default function Products() {
             setTab('sale')
             setError('')
             setSuccess('')
+            void load()
           }}
         >
           <ShoppingCart size={18} />
@@ -493,7 +493,7 @@ export default function Products() {
               <button
                 type="button"
                 className="btn btn-light"
-                onClick={clearSale}
+                onClick={() => clearSale(false)}
                 disabled={savingSale}
               >
                 <Trash size={15} />
@@ -518,7 +518,15 @@ export default function Products() {
                       id="sale-product-search"
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
-                      placeholder="Escribe el nombre o código SKU..."
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && productSearch.trim()) {
+                          e.preventDefault()
+                          if (suggestions.length > 0) {
+                            addToCart(suggestions[0])
+                          }
+                        }
+                      }}
+                      placeholder="Escribe el nombre, código SKU o categoría..."
                       autoComplete="off"
                     />
 
