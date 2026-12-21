@@ -59,7 +59,7 @@ export default function Sidebar() {
       <aside className={`sidebar ${open ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-mark">
-  <img src="/src/images/logo.jpeg" alt="Logo de la empresa" />
+  <img src="../src/images/logo.jpeg" alt="Logo de la empresa" />
 </div>
 
           <div className="brand-text">
