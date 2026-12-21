@@ -3,8 +3,9 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -115,6 +116,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception):
+    print("UNHANDLED ERROR:", repr(exc))
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Error interno en el servidor. Revisa los logs del backend."},
+    )
 
 
 # =====================================================
@@ -245,8 +255,6 @@ def serialize_product(product: Product) -> dict:
         "category_name": product.category.name if product.category else None,
         "purchase_price": float(money(product.purchase_price)),
         "sale_price": float(money(product.sale_price)),
-        "stock": product.stock,
-        "min_stock": product.min_stock,
         "active": product.active,
         "created_at": product.created_at,
         "updated_at": product.updated_at,
@@ -511,6 +519,7 @@ def health():
     return {
         "status": "ok",
         "service": "ventas-caja-inventario",
+        "version": "2.1.0-sin-stock",
     }
 
 
@@ -1286,10 +1295,6 @@ def create_sale(
 
         for detail in sale_items:
             product = detail["product"]
-            # Permite vender productos sin control obligatorio de stock
-            # respetando la restricción CHECK (stock >= 0) de PostgreSQL.
-            if product.stock > 0:
-                product.stock = max(0, product.stock - detail["quantity"])
 
             db.add(
                 SaleItem(
@@ -1469,16 +1474,7 @@ def dashboard(
         db.scalar(select(func.count()).select_from(Product)) or 0
     )
 
-    low_stock = (
-        db.scalar(
-            select(func.count())
-            .select_from(Product)
-            .where(
-                Product.active.is_(True),
-                Product.stock <= Product.min_stock,
-            )
-        ) or 0
-    )
+    low_stock = 0
 
     pending = (
         db.scalar(

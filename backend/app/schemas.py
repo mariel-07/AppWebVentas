@@ -10,11 +10,11 @@ class ProductIn(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     description: Optional[str] = None
     category_id: Optional[int] = None
-    purchase_price: float = Field(ge=0)
+    purchase_price: float = Field(default=0, ge=0)
     sale_price: float = Field(ge=0)
-    stock: int = Field(ge=0)
-    min_stock: int = Field(default=0, ge=0)
     active: bool = True
+
+    model_config = ConfigDict(extra="ignore")
 
 
 class ProductOut(ProductIn):

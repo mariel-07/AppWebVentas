@@ -61,8 +61,6 @@ export type Product = {
   category_name?: string | null;
   purchase_price: number;
   sale_price: number;
-  stock: number;
-  min_stock: number;
   active: boolean;
   created_at?: string;
   updated_at?: string;
@@ -138,8 +136,6 @@ export type ProductInput = {
   category_id?: number | null;
   purchase_price: number;
   sale_price: number;
-  stock: number;
-  min_stock: number;
   active?: boolean;
 };
 

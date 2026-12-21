@@ -304,14 +304,6 @@ export default function Products() {
       return
     }
 
-    /*
-     * Compatibilidad temporal con tu API actual:
-     * main.py todavía exige purchase_price, stock y min_stock.
-     *
-     * En productos nuevos se inicializa stock en 0 para no inventar
-     * existencias. Para venderlos, deberán contar con stock registrado
-     * en la base de datos o modificaremos el backend para no controlarlo.
-     */
     const payload: ProductInput = {
       sku: form.sku.trim(),
       name: form.name.trim(),
@@ -321,8 +313,6 @@ export default function Products() {
         : null,
       purchase_price: edit?.purchase_price ?? 0,
       sale_price: salePrice,
-      stock: edit?.stock ?? 0,
-      min_stock: edit?.min_stock ?? 0,
       active: form.active,
     }
 
