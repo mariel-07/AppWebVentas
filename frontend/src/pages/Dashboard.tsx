@@ -121,7 +121,7 @@ export default function Dashboard() {
     if (!term) return []
 
     return products
-      .filter((p) => p.active && p.stock > 0)
+      .filter((p) => p.active)
       .filter(
         (p) =>
           p.name.toLowerCase().includes(term) ||
@@ -138,11 +138,6 @@ export default function Dashboard() {
     const existing = cart.find((item) => item.product.id === product.id)
 
     if (existing) {
-      if (existing.quantity >= product.stock) {
-        setError(`Stock máximo alcanzado para ${product.name} (${product.stock} und.).`)
-        return
-      }
-
       setCart((current) =>
         current.map((item) =>
           item.product.id === product.id
@@ -163,11 +158,6 @@ export default function Dashboard() {
 
     if (quantity < 1) {
       removeFromCart(productId)
-      return
-    }
-
-    if (quantity > product.stock) {
-      setError(`Solo hay ${product.stock} unidades disponibles de ${product.name}.`)
       return
     }
 
@@ -466,7 +456,6 @@ export default function Dashboard() {
                                   className="quantity-input"
                                   type="number"
                                   min="1"
-                                  max={item.product.stock}
                                   value={item.quantity}
                                   aria-label={`Cantidad de ${item.product.name}`}
                                   onChange={(e) =>

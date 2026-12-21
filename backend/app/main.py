@@ -1207,15 +1207,6 @@ def create_sale(
                     detail="La cantidad debe ser mayor que cero.",
                 )
 
-            if product.stock < requested.quantity:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Stock insuficiente para {product.name}. "
-                        f"Disponible: {product.stock}."
-                    ),
-                )
-
             unit_price = (
                 money(requested.unit_price)
                 if requested.unit_price is not None
@@ -1294,7 +1285,10 @@ def create_sale(
 
         for detail in sale_items:
             product = detail["product"]
-            product.stock -= detail["quantity"]
+            # Permite vender productos sin control obligatorio de stock
+            # respetando la restricción CHECK (stock >= 0) de PostgreSQL.
+            if product.stock > 0:
+                product.stock = max(0, product.stock - detail["quantity"])
 
             db.add(
                 SaleItem(

@@ -119,12 +119,22 @@ export default function Products() {
     if (!term) return []
 
     return items
-      .filter((product) =>
-        product.active &&
-        `${product.name} ${product.sku}`.toLowerCase().includes(term)
-      )
-      .slice(0, 7)
-  }, [items, productSearch])
+      .filter((product) => {
+        const catName =
+          product.category_name ??
+          categories.find((category) => category.id === product.category_id)
+            ?.name ??
+          ''
+
+        return (
+          product.active &&
+          `${product.name} ${product.sku} ${catName}`
+            .toLowerCase()
+            .includes(term)
+        )
+      })
+      .slice(0, 10)
+  }, [items, categories, productSearch])
 
   const total = useMemo(
     () =>
@@ -144,25 +154,6 @@ export default function Products() {
   function addToCart(product: Product) {
     setError('')
     setSuccess('')
-
-    const existing = cart.find(
-      (item) => item.product.id === product.id,
-    )
-
-    // El backend sigue controlando el stock real.
-    if (existing && existing.quantity >= product.stock) {
-      setError(
-        `No hay más unidades disponibles de ${product.name}.`,
-      )
-      return
-    }
-
-    if (!existing && product.stock <= 0) {
-      setError(
-        `El producto "${product.name}" no tiene unidades disponibles.`,
-      )
-      return
-    }
 
     setCart((current) => {
       const found = current.find(
@@ -191,11 +182,6 @@ export default function Products() {
       setCart((current) =>
         current.filter((item) => item.product.id !== productId),
       )
-      return
-    }
-
-    if (quantity > product.stock) {
-      setError(`No hay suficientes unidades de ${product.name}.`)
       return
     }
 
@@ -664,7 +650,6 @@ export default function Products() {
                                 <input
                                   type="number"
                                   min="1"
-                                  max={product.stock}
                                   value={quantity}
                                   onChange={(e) =>
                                     changeQuantity(
@@ -677,7 +662,6 @@ export default function Products() {
 
                                 <button
                                   type="button"
-                                  disabled={quantity >= product.stock}
                                   onClick={() =>
                                     changeQuantity(product.id, quantity + 1)
                                   }
